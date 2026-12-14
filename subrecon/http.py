@@ -37,3 +37,102 @@ CONSTRAINTS
     Sources may receive a fake object with only get_text and get_json, so the
     source code must not depend on any other attribute.
 """
+
+from __future__ import annotations
+
+import asyncio
+from typing import Any
+
+from .exceptions import MissingDependency
+
+RETRYABLE_STATUS = frozenset({429, 500, 502, 503, 504})
+RETRY_DELAY_SECONDS = 0.5
+USER_AGENT = "Subrecon/0.1 (+authorized-recon)"
+
+
+class HttpClient:
+    """Thin async wrapper around one lazily created ``httpx.AsyncClient``."""
+
+    def __init__(self, *, timeout: float = 20.0, retries: int = 2) -> None:
+        self.timeout = timeout
+        self.retries = max(0, retries)
+        self._httpx: Any = None
+        self._client: Any = None
+
+    def _get_client(self) -> Any:
+        """Create the underlying client on first use."""
+        if self._client is not None:
+            return self._client
+
+        try:
+            import httpx
+        except ImportError as exc:  # pragma: no cover - depends on environment
+            raise MissingDependency(
+                "httpx is required; install it with: pip install httpx"
+            ) from exc
+
+        self._httpx = httpx
+        self._client = httpx.AsyncClient(
+            timeout=self.timeout,
+            follow_redirects=True,
+            headers={"User-Agent": USER_AGENT},
+        )
+        return self._client
+
+    async def _request(
+        self,
+        url: str,
+        *,
+        params: dict[str, Any] | None = None,
+        headers: dict[str, str] | None = None,
+    ) -> Any:
+        """GET *url*, retrying transport errors and retryable statuses."""
+        client = self._get_client()
+        httpx = self._httpx
+
+        for attempt in range(self.retries + 1):
+            try:
+                response = await client.get(url, params=params, headers=headers)
+            except httpx.TransportError:
+                if attempt < self.retries:
+                    await asyncio.sleep(RETRY_DELAY_SECONDS)
+                    continue
+                raise
+
+            if response.status_code in RETRYABLE_STATUS and attempt < self.retries:
+                await asyncio.sleep(RETRY_DELAY_SECONDS)
+                continue
+
+            response.raise_for_status()
+            return response
+
+        raise AssertionError("unreachable")  # pragma: no cover
+
+    async def get_text(
+        self,
+        url: str,
+        *,
+        params: dict[str, Any] | None = None,
+        headers: dict[str, str] | None = None,
+    ) -> str:
+        """GET *url* and return the response body as text."""
+        response = await self._request(url, params=params, headers=headers)
+        return response.text
+
+    async def get_json(
+        self,
+        url: str,
+        *,
+        params: dict[str, Any] | None = None,
+        headers: dict[str, str] | None = None,
+    ) -> Any:
+        """GET *url* and return the parsed JSON body."""
+        response = await self._request(url, params=params, headers=headers)
+        return response.json()
+
+    async def aclose(self) -> None:
+        """Close the underlying client if it was created. Safe to call twice."""
+        client = self._client
+        if client is not None:
+            self._client = None
+            await client.aclose()

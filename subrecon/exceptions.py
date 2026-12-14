@@ -16,3 +16,17 @@ WHAT TO IMPLEMENT
       httpx or dnspython is not installed. The message must include an install
       hint. The CLI maps it to exit code 2.
 """
+
+from __future__ import annotations
+
+
+class SubreconError(Exception):
+    """Base class for expected failures."""
+
+
+class ConfigError(SubreconError):
+    """Invalid command-line input."""
+
+
+class MissingDependency(SubreconError):
+    """A required third-party package is not installed."""
